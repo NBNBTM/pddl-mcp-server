@@ -227,3 +227,21 @@ def test_planner_available_rejects_directory_path(monkeypatch, tmp_path):
     monkeypatch.setenv("FAST_DOWNWARD_PATH", str(tmp_path))
 
     assert planner_available(load_settings()) is False
+
+
+def test_build_command_expands_tilde_in_multi_token_path(monkeypatch, tmp_path):
+    monkeypatch.setenv("PDDL_MCP_DISABLE_DOTENV", "1")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    stub = tmp_path / "downward" / "fast-downward.py"
+    stub.parent.mkdir()
+    stub.write_text("# stub\n", encoding="utf-8")
+    monkeypatch.setenv("FAST_DOWNWARD_PATH", "~/downward/fast-downward.py --alias lama-first")
+    settings = load_settings()
+
+    assert planner_available(settings) is True
+    command = FastDownwardPlanner(settings).build_command(Path("d.pddl"), Path("p.pddl"))
+    assert command[0] == sys.executable
+    assert command[1] == str(stub)
+    assert not command[1].startswith("~")
+    assert command[2:4] == ["--alias", "lama-first"]

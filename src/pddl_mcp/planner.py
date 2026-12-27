@@ -26,6 +26,8 @@ class FastDownwardPlanner:
             parts = split_command_tokens(configured)
             if not parts:
                 return []
+            if parts[0].startswith("~"):
+                parts[0] = str(Path(parts[0]).expanduser())
             if parts[0].endswith(".py"):
                 command = [sys.executable, *parts]
             else:
