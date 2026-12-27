@@ -32,3 +32,26 @@ def test_validate_runtime_reports_missing_planner(monkeypatch):
     assert result["success"] is True
     assert result["config"]["fast_downward_configured"] is False
     assert any("FAST_DOWNWARD_PATH" in warning for warning in result["warnings"])
+
+
+def test_validate_runtime_accepts_quoted_multi_token_native_path(monkeypatch, tmp_path):
+    monkeypatch.setenv("PDDL_MCP_DISABLE_DOTENV", "1")
+    stub = tmp_path / "dir with space" / "fast-downward.py"
+    stub.parent.mkdir()
+    stub.write_text("# stub\n", encoding="utf-8")
+    monkeypatch.setenv("FAST_DOWNWARD_PATH", f'"{stub}" --alias lama-first')
+
+    result = validate_runtime(load_settings())
+
+    assert result["config"]["fast_downward_exists"] is True
+    assert result["config"]["fast_downward_resolved"] == str(stub)
+
+
+def test_validate_runtime_rejects_directory_as_planner(monkeypatch, tmp_path):
+    monkeypatch.setenv("PDDL_MCP_DISABLE_DOTENV", "1")
+    monkeypatch.setenv("FAST_DOWNWARD_PATH", str(tmp_path))
+
+    result = validate_runtime(load_settings())
+
+    assert result["config"]["fast_downward_exists"] is False
+    assert any("not found" in warning.lower() for warning in result["warnings"])

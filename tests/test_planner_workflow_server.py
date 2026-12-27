@@ -1,7 +1,7 @@
 import json
 import subprocess
 import sys
-import time
+import threading
 from pathlib import Path
 
 from pddl_mcp.config import load_settings
@@ -112,37 +112,49 @@ from pddl_mcp.config import load_settings
 from pddl_mcp.planner import FastDownwardPlanner
 
 sys.stdin.buffer.readline()
-threading.Thread(target=sys.stdin.buffer.readline, daemon=True).start()
+reader = threading.Thread(target=sys.stdin.buffer.readline)
+reader.start()
 time.sleep(0.2)
 res = FastDownwardPlanner(load_settings()).plan(Path({str(domain)!r}), Path({str(problem)!r}), Path({str(work_dir)!r}))
 print(json.dumps({{"success": res.success, "plan": res.plan, "error": res.error}}), flush=True)
+reader.join(timeout=5)
 """
-    proc = subprocess.Popen(
+    with subprocess.Popen(
         [sys.executable, "-c", worker],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-    )
-    try:
-        assert proc.stdin is not None
-        assert proc.stdout is not None
-        proc.stdin.write("go\n")
-        proc.stdin.flush()
-        deadline = time.perf_counter() + 4.0
-        while proc.poll() is None and time.perf_counter() < deadline:
-            time.sleep(0.05)
-        if proc.poll() is None:
+    ) as proc:
+        try:
+            assert proc.stdin is not None
+            assert proc.stdout is not None
+            assert proc.stderr is not None
+            proc.stdin.write("go\n")
+            proc.stdin.flush()
+
+            lines: list[str] = []
+            stdout_reader = threading.Thread(target=lambda: lines.append(proc.stdout.readline()), daemon=True)
+            stdout_reader.start()
+            stdout_reader.join(timeout=4.0)
+            if stdout_reader.is_alive():
+                proc.stdin.write("\n")
+                proc.stdin.flush()
+                proc.wait(timeout=5)
+                raise AssertionError("FastDownwardPlanner.plan deadlocked while parent stdin reader was blocked")
+
             proc.stdin.write("\n")
             proc.stdin.flush()
             proc.wait(timeout=5)
-            raise AssertionError("FastDownwardPlanner.plan deadlocked while parent stdin reader was blocked")
-        payload = json.loads(proc.stdout.readline())
-        assert payload["success"] is True
-        assert payload["plan"] == ["(step a)"]
-    finally:
-        if proc.poll() is None:
-            proc.kill()
+            stderr = proc.stderr.read()
+            assert proc.returncode == 0, f"worker failed: {stderr}"
+            payload = json.loads(lines[0])
+            assert payload["success"] is True
+            assert payload["plan"] == ["(step a)"]
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
 
 
 def test_planner_timeout_handles_bytes_output(monkeypatch, tmp_path):
@@ -192,3 +204,26 @@ def test_planner_available_accepts_existing_native_path(monkeypatch, tmp_path):
     monkeypatch.setenv("FAST_DOWNWARD_PATH", str(stub))
 
     assert planner_available(load_settings()) is True
+
+
+def test_build_command_and_planner_available_handle_quoted_multi_token_native_path(monkeypatch, tmp_path):
+    monkeypatch.setenv("PDDL_MCP_DISABLE_DOTENV", "1")
+    stub = tmp_path / "dir with space" / "fast-downward.py"
+    stub.parent.mkdir()
+    stub.write_text("# stub\n", encoding="utf-8")
+    monkeypatch.setenv("FAST_DOWNWARD_PATH", f'"{stub}" --alias lama-first')
+    settings = load_settings()
+
+    assert planner_available(settings) is True
+    command = FastDownwardPlanner(settings).build_command(Path("d.pddl"), Path("p.pddl"))
+    assert command[0] == sys.executable
+    assert command[1] == str(stub)
+    assert command[2:4] == ["--alias", "lama-first"]
+    assert "--search" in command
+
+
+def test_planner_available_rejects_directory_path(monkeypatch, tmp_path):
+    monkeypatch.setenv("PDDL_MCP_DISABLE_DOTENV", "1")
+    monkeypatch.setenv("FAST_DOWNWARD_PATH", str(tmp_path))
+
+    assert planner_available(load_settings()) is False
