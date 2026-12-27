@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -51,6 +52,7 @@ class FastDownwardPlanner:
             process = subprocess.run(
                 command,
                 cwd=work_dir,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=self.settings.max_planning_time,
@@ -78,8 +80,8 @@ class FastDownwardPlanner:
             )
         except subprocess.TimeoutExpired as exc:
             duration = time.perf_counter() - start
-            stdout = exc.stdout or ""
-            stderr = exc.stderr or ""
+            stdout = _coerce_text(exc.stdout)
+            stderr = _coerce_text(exc.stderr)
             log_path.write_text(stdout + "\n" + stderr, encoding="utf-8")
             return PlannerResult(
                 success=False,
@@ -130,8 +132,23 @@ def _read_plan(plan_path: Path) -> list[str]:
     return plan
 
 
+def _coerce_text(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
+
+
 def planner_available(settings: Settings) -> bool:
-    if not settings.fast_downward_path:
+    configured = settings.fast_downward_path.strip()
+    if not configured:
         return False
-    first = shlex.split(settings.fast_downward_path)[0]
-    return bool(Path(first).expanduser().exists() or os.access(first, os.X_OK))
+    expanded = Path(configured).expanduser()
+    if expanded.exists():
+        return True
+    parts = shlex.split(configured, posix=os.name != "nt")
+    if not parts:
+        return False
+    first = parts[0]
+    return bool(Path(first).expanduser().exists() or shutil.which(first) or os.access(first, os.X_OK))
