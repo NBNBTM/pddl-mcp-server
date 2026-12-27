@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import os
-import shlex
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from .config import Settings
+from .config import Settings, resolve_executable_path, split_command_tokens
 from .models import PlannerResult
 
 
@@ -22,16 +20,18 @@ class FastDownwardPlanner:
         if not configured:
             return []
         configured_path = Path(configured).expanduser()
-        if configured_path.exists():
+        if configured_path.is_file():
             command = [sys.executable, str(configured_path)] if str(configured_path).endswith(".py") else [str(configured_path)]
         else:
-            parts = shlex.split(configured)
-            if len(parts) > 1:
-                command = parts
-            elif configured.endswith(".py"):
-                command = [sys.executable, configured]
+            parts = split_command_tokens(configured)
+            if not parts:
+                return []
+            if parts[0].startswith("~"):
+                parts[0] = str(Path(parts[0]).expanduser())
+            if parts[0].endswith(".py"):
+                command = [sys.executable, *parts]
             else:
-                command = [configured]
+                command = parts
         command.extend([str(domain_path), str(problem_path), "--search", self.settings.search])
         return command
 
@@ -51,6 +51,7 @@ class FastDownwardPlanner:
             process = subprocess.run(
                 command,
                 cwd=work_dir,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=self.settings.max_planning_time,
@@ -78,8 +79,8 @@ class FastDownwardPlanner:
             )
         except subprocess.TimeoutExpired as exc:
             duration = time.perf_counter() - start
-            stdout = exc.stdout or ""
-            stderr = exc.stderr or ""
+            stdout = _coerce_text(exc.stdout)
+            stderr = _coerce_text(exc.stderr)
             log_path.write_text(stdout + "\n" + stderr, encoding="utf-8")
             return PlannerResult(
                 success=False,
@@ -130,8 +131,13 @@ def _read_plan(plan_path: Path) -> list[str]:
     return plan
 
 
+def _coerce_text(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
+
+
 def planner_available(settings: Settings) -> bool:
-    if not settings.fast_downward_path:
-        return False
-    first = shlex.split(settings.fast_downward_path)[0]
-    return bool(Path(first).expanduser().exists() or os.access(first, os.X_OK))
+    return resolve_executable_path(settings.fast_downward_path) is not None

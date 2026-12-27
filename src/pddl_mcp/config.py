@@ -104,22 +104,53 @@ def ensure_output_dirs(settings: Settings) -> dict[str, Path]:
     return paths
 
 
+def split_command_tokens(raw: str) -> list[str]:
+    configured = raw.strip()
+    if not configured:
+        return []
+    is_windows = os.name == "nt"
+    try:
+        parts = shlex.split(configured, posix=not is_windows)
+    except ValueError:
+        return [configured]
+    if not is_windows:
+        return parts
+    cleaned: list[str] = []
+    for token in parts:
+        if len(token) >= 2 and token[0] == token[-1] and token[0] in {'"', "'"}:
+            cleaned.append(token[1:-1])
+        else:
+            cleaned.append(token)
+    return cleaned
+
+
+def resolve_executable_path(raw: str) -> str | None:
+    configured = raw.strip()
+    if not configured:
+        return None
+    expanded = Path(configured).expanduser()
+    if expanded.is_file():
+        return str(expanded)
+    parts = split_command_tokens(configured)
+    if not parts:
+        return None
+    first = parts[0]
+    first_path = Path(first).expanduser()
+    if first_path.is_file():
+        return str(first_path)
+    resolved = shutil.which(first)
+    if resolved:
+        return resolved
+    if os.access(first, os.X_OK) and not first_path.is_dir():
+        return first
+    return None
+
+
 def validate_runtime(settings: Settings | None = None) -> dict[str, object]:
     settings = settings or load_settings()
     fd_path = settings.fast_downward_path
-    fd_exists = False
-    fd_resolved = ""
-    if fd_path:
-        expanded_path = Path(fd_path).expanduser()
-        if expanded_path.exists():
-            fd_exists = True
-            fd_resolved = str(expanded_path)
-        else:
-            first_token = shlex.split(fd_path)[0]
-            resolved = shutil.which(first_token)
-            if resolved:
-                fd_exists = True
-                fd_resolved = resolved
+    fd_resolved = resolve_executable_path(fd_path) or ""
+    fd_exists = bool(fd_resolved)
 
     return {
         "success": True,
