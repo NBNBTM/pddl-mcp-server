@@ -1,3 +1,4 @@
+import contextlib
 import json
 import subprocess
 import sys
@@ -138,16 +139,20 @@ reader.join(timeout=5)
             stdout_reader.start()
             stdout_reader.join(timeout=4.0)
             if stdout_reader.is_alive():
-                proc.stdin.write("\n")
-                proc.stdin.flush()
+                with contextlib.suppress(BrokenPipeError, OSError):
+                    proc.stdin.write("\n")
+                    proc.stdin.flush()
                 proc.wait(timeout=5)
                 raise AssertionError("FastDownwardPlanner.plan deadlocked while parent stdin reader was blocked")
 
-            proc.stdin.write("\n")
-            proc.stdin.flush()
+            if proc.poll() is None:
+                with contextlib.suppress(BrokenPipeError, OSError):
+                    proc.stdin.write("\n")
+                    proc.stdin.flush()
             proc.wait(timeout=5)
             stderr = proc.stderr.read()
             assert proc.returncode == 0, f"worker failed: {stderr}"
+            assert lines and lines[0], f"worker produced empty stdout (stderr: {stderr})"
             payload = json.loads(lines[0])
             assert payload["success"] is True
             assert payload["plan"] == ["(step a)"]
